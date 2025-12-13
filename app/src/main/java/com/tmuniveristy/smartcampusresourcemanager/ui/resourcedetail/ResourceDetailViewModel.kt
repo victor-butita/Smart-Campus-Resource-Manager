@@ -9,13 +9,14 @@ import com.google.firebase.auth.ktx.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.ktx.firestore
 import com.google.firebase.ktx.Firebase
+import com.google.firebase.firestore.ktx.snapshots
 import com.tmuniveristy.smartcampusresourcemanager.data.Resource
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
-enum class BookingResult { SUCCESS, FAILURE_LIMIT_REACHED, FAILURE_UNKNOWN }
-enum class UserState { CAN_BOOK, IS_BOOKED, ON_WAITLIST, CAN_JOIN_WAITLIST }
+enum class BookingResult { SUCCESS, FAILURE_LIMIT_REACHED, FAILURE_ALREADY_BOOKED, FAILURE_UNKNOWN }
+enum class UserState { CAN_BOOK, IS_BOOKED, ON_WAITLIST, CAN_JOIN_WAITLIST, NOT_AVAILABLE }
 
 class ResourceDetailViewModel(savedStateHandle: SavedStateHandle) : ViewModel() {
 
@@ -26,13 +27,34 @@ class ResourceDetailViewModel(savedStateHandle: SavedStateHandle) : ViewModel() 
     private val _resource = MutableStateFlow<Resource?>(null)
     val resource: StateFlow<Resource?> = _resource.asStateFlow()
 
-    // NEW: State to track if the current user is an admin
     private val _isUserAdmin = MutableStateFlow(false)
     val isUserAdmin = _isUserAdmin.asStateFlow()
 
-    val userState: StateFlow<UserState> = _resource.map { resource ->
+    // This flow checks for any active bookings this user has for THIS specific resource
+    private val hasActiveBookingForThisResource: Flow<Boolean> = flow {
+        val userId = auth.currentUser?.uid
+        if (userId == null) {
+            emit(false)
+            return@flow
+        }
+        // Query bookings for this user and this resource
+        db.collection("bookings")
+            .whereEqualTo("userId", userId)
+            .whereEqualTo("resourceId", resourceId)
+            .whereEqualTo("status", "active")
+            .snapshots()
+            .map { it.size() > 0 }
+            .collect { emit(it) }
+    }
+
+    val userState: StateFlow<UserState> = combine(
+        _resource,
+        hasActiveBookingForThisResource
+    ) { resource, hasBooking ->
         val userId = auth.currentUser?.uid
         if (resource == null) {
+            UserState.NOT_AVAILABLE
+        } else if (hasBooking) {
             UserState.IS_BOOKED
         } else {
             when {
@@ -41,13 +63,14 @@ class ResourceDetailViewModel(savedStateHandle: SavedStateHandle) : ViewModel() 
                 else -> UserState.CAN_JOIN_WAITLIST
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.Lazily, UserState.IS_BOOKED)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, UserState.NOT_AVAILABLE)
 
-    private val MAX_ACTIVE_BOOKINGS = 2
+
+    private val MAX_ACTIVE_BOOKINGS = 2 // Users can have 2 bookings total
 
     init {
         fetchResourceDetails()
-        checkAdminStatus() // Check admin status when the screen is opened
+        checkAdminStatus()
     }
 
     private fun fetchResourceDetails() {
@@ -58,11 +81,7 @@ class ResourceDetailViewModel(savedStateHandle: SavedStateHandle) : ViewModel() 
                     _resource.value = null
                     return@addSnapshotListener
                 }
-                if (snapshot != null && snapshot.exists()) {
-                    _resource.value = snapshot.toObject(Resource::class.java)
-                } else {
-                    _resource.value = null
-                }
+                _resource.value = snapshot?.toObject(Resource::class.java)
             }
     }
 
@@ -75,14 +94,11 @@ class ResourceDetailViewModel(savedStateHandle: SavedStateHandle) : ViewModel() 
             }
     }
 
-    // NEW: Function for admins to block or unblock a resource
     fun setResourceAvailability(isAvailable: Boolean, onComplete: (Boolean) -> Unit) {
         viewModelScope.launch {
             try {
                 db.collection("resources").document(resourceId)
-                    .update("isAvailable", isAvailable)
-                    .await()
-                Log.d("DetailViewModel", "Admin set availability for $resourceId to $isAvailable")
+                    .update("isAvailable", isAvailable).await()
                 onComplete(true)
             } catch (e: Exception) {
                 Log.e("DetailViewModel", "Error setting availability", e)
@@ -97,24 +113,52 @@ class ResourceDetailViewModel(savedStateHandle: SavedStateHandle) : ViewModel() 
             onComplete(BookingResult.FAILURE_UNKNOWN)
             return
         }
+
         viewModelScope.launch {
             try {
-                val activeBookings = db.collection("bookings")
+                // Run checks in parallel for efficiency
+                val activeBookingsTask = db.collection("bookings")
                     .whereEqualTo("userId", userId)
                     .whereEqualTo("status", "active")
-                    .get().await()
+                    .get()
+
+                val thisResourceBookingTask = db.collection("bookings")
+                    .whereEqualTo("userId", userId)
+                    .whereEqualTo("resourceId", resourceId)
+                    .whereEqualTo("status", "active")
+                    .limit(1)
+                    .get()
+
+                val activeBookings = activeBookingsTask.await()
+                val thisResourceBooking = thisResourceBookingTask.await()
+
                 if (activeBookings.size() >= MAX_ACTIVE_BOOKINGS) {
                     onComplete(BookingResult.FAILURE_LIMIT_REACHED)
                     return@launch
                 }
+                if (!thisResourceBooking.isEmpty) {
+                    onComplete(BookingResult.FAILURE_ALREADY_BOOKED)
+                    return@launch
+                }
+
+                // Proceed with booking
+                val newBookingRef = db.collection("bookings").document()
                 val bookingData = hashMapOf(
-                    "userId" to userId, "resourceId" to resourceId,
+                    "id" to newBookingRef.id,
+                    "userId" to userId,
+                    "resourceId" to resourceId,
                     "resourceName" to (_resource.value?.name ?: "Unknown"),
-                    "bookingTime" to FieldValue.serverTimestamp(), "status" to "active"
+                    "bookingTime" to FieldValue.serverTimestamp(),
+                    "status" to "active"
                 )
-                db.collection("bookings").add(bookingData).await()
-                db.collection("resources").document(resourceId).update("isAvailable", false).await()
+
+                db.runBatch { batch ->
+                    batch.set(newBookingRef, bookingData)
+                    batch.update(db.collection("resources").document(resourceId), "isAvailable", false)
+                }.await()
+
                 onComplete(BookingResult.SUCCESS)
+
             } catch (e: Exception) {
                 Log.e("DetailViewModel", "Error booking resource", e)
                 onComplete(BookingResult.FAILURE_UNKNOWN)
@@ -131,6 +175,20 @@ class ResourceDetailViewModel(savedStateHandle: SavedStateHandle) : ViewModel() 
                 onComplete(true)
             } catch (e: Exception) {
                 Log.e("DetailViewModel", "Error joining waitlist", e)
+                onComplete(false)
+            }
+        }
+    }
+
+    fun leaveWaitlist(onComplete: (Boolean) -> Unit) {
+        val userId = auth.currentUser?.uid ?: return onComplete(false)
+        viewModelScope.launch {
+            try {
+                db.collection("resources").document(resourceId)
+                    .update("waitlist", FieldValue.arrayRemove(userId)).await()
+                onComplete(true)
+            } catch (e: Exception) {
+                Log.e("DetailViewModel", "Error leaving waitlist", e)
                 onComplete(false)
             }
         }

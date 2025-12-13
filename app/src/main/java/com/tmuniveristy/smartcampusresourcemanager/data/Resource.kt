@@ -14,6 +14,18 @@ data class Resource(
     // ADDED: A URL for a header image
     val imageUrl: String = "",
 
+    // ADDED: A short description for display on cards
+    val description: String = "",
+
     // ADDED: A list of features/amenities
-    val features: List<String> = emptyList()
+    val features: List<String> = emptyList(),
+
+    // ADDED: A simple text field for location (e.g., "Library, 2nd Floor")
+    val location: String = "",
+
+    // ADDED: A list of simple rule strings
+    val rules: List<String> = emptyList(),
+
+    // ADDED: A list of searchable tags
+    val tags: List<String> = emptyList()
 )

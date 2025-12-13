@@ -25,7 +25,11 @@ fun SignUpScreen(
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var emailError by remember { mutableStateOf<String?>(null) }
+    var passwordError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+
+    val isSignUpEnabled = email.isNotBlank() && password.isNotBlank() && emailError == null && passwordError == null
 
     Column(
         modifier = Modifier
@@ -40,33 +44,56 @@ fun SignUpScreen(
 
         OutlinedTextField(
             value = email,
-            onValueChange = { email = it },
-            label = { Text("Email Address") }
+            onValueChange = {
+                email = it
+                emailError = if (android.util.Patterns.EMAIL_ADDRESS.matcher(it).matches()) null else "Invalid email format"
+            },
+            label = { Text("Email Address") },
+            isError = emailError != null,
+            supportingText = {
+                emailError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
         )
 
         Spacer(modifier = Modifier.height(16.dp))
 
         OutlinedTextField(
             value = password,
-            onValueChange = { password = it },
+            onValueChange = {
+                password = it
+                passwordError = if (it.length >= 6) null else "Password must be at least 6 characters"
+            },
             label = { Text("Password") },
-            visualTransformation = PasswordVisualTransformation()
+            visualTransformation = PasswordVisualTransformation(),
+            isError = passwordError != null,
+            supportingText = {
+                passwordError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
         )
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        Button(onClick = {
-            authViewModel.signUpUser(email, password) { isSuccess ->
-                if (isSuccess) {
-                    Log.d("SignUpScreen", "Sign up successful!")
-                    Toast.makeText(context, "Account Created!", Toast.LENGTH_SHORT).show()
-                    navController.popBackStack() // Go back to the Login screen
-                } else {
-                    Log.w("SignUpScreen", "Sign up failed.")
-                    Toast.makeText(context, "Sign Up Failed.", Toast.LENGTH_LONG).show()
+        Button(
+            onClick = {
+                // Client-side validation before calling ViewModel
+                emailError = if (android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) null else "Invalid email format"
+                passwordError = if (password.length >= 6) null else "Password must be at least 6 characters"
+
+                if (emailError == null && passwordError == null) {
+                    authViewModel.signUpUser(email, password) { isSuccess, message ->
+                        if (isSuccess) {
+                            Log.d("SignUpScreen", "Sign up successful!")
+                            Toast.makeText(context, "Account Created!", Toast.LENGTH_SHORT).show()
+                            navController.popBackStack() // Go back to the Login screen
+                        } else {
+                            Log.w("SignUpScreen", "Sign up failed: $message")
+                            Toast.makeText(context, message ?: "Sign Up Failed.", Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
-            }
-        }) {
+            },
+            enabled = isSignUpEnabled
+        ) {
             Text("Sign Up")
         }
 

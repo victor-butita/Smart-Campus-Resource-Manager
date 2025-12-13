@@ -55,16 +55,21 @@ fun DrawerContent(
             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
         )
 
-        // Conditionally show Admin Panel button
+        Spacer(modifier = Modifier.weight(1f)) // Pushes admin and logout to the bottom
+
         if (isUserAdmin) {
             Divider(modifier = Modifier.padding(vertical = 12.dp))
+            Text(
+                "Admin",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             NavigationDrawerItem(
-                icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = "Admin Panel") },
-                label = { Text("Admin Panel") },
-                // CORRECTED: Check against the correct admin route
+                icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = "Admin Dashboard") },
+                label = { Text("Admin Dashboard") },
                 selected = currentRoute == Screen.AdminDashboardScreen.route,
                 onClick = {
-                    // CORRECTED: Navigate to the correct admin route
                     navController.navigate(Screen.AdminDashboardScreen.route)
                     closeDrawer()
                 },
@@ -72,9 +77,8 @@ fun DrawerContent(
             )
         }
 
-        Spacer(modifier = Modifier.weight(1f)) // Pushes logout to the bottom
-
-        // Navigation Item for Logout
+        // --- Logout Section ---
+        Divider(modifier = Modifier.padding(top = 12.dp))
         NavigationDrawerItem(
             icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Logout") },
             label = { Text("Logout") },

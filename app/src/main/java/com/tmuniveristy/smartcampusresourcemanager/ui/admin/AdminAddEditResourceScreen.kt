@@ -33,14 +33,20 @@ fun AdminAddEditResourceScreen(
     var type by remember { mutableStateOf("") }
     var capacity by remember { mutableStateOf("") }
     var imageUrl by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var location by remember { mutableStateOf("") }
     var features by remember { mutableStateOf("") }
+    var rules by remember { mutableStateOf("") }
+    var tags by remember { mutableStateOf("") }
 
     val isEditMode = resourceId != null && resourceId != "new"
 
     // This effect runs when the screen is first displayed or resourceId changes
     LaunchedEffect(key1 = resourceId) {
-        if (resourceId != null) {
+        if (resourceId != null && resourceId != "new") {
             viewModel.getResourceById(resourceId)
+        } else {
+            viewModel.clearSelectedResource() // Start with a fresh state for a new resource
         }
     }
 
@@ -51,7 +57,22 @@ fun AdminAddEditResourceScreen(
             type = it.type
             capacity = it.capacity.toString()
             imageUrl = it.imageUrl
+            description = it.description
+            location = it.location
             features = it.features.joinToString(separator = ",")
+            rules = it.rules.joinToString(separator = ",")
+            tags = it.tags.joinToString(separator = ",")
+        } ?: run {
+            // If selectedResource is null (i.e., for a new resource), reset all fields
+            name = ""
+            type = ""
+            capacity = ""
+            imageUrl = ""
+            description = ""
+            location = ""
+            features = ""
+            rules = ""
+            tags = ""
         }
     }
 
@@ -82,7 +103,15 @@ fun AdminAddEditResourceScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Resource Name") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = type, onValueChange = { type = it }, label = { Text("Resource Type") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = type, onValueChange = { type = it }, label = { Text("Resource Type (e.g., Study Room, Lab)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location (e.g., Library, 2nd Floor)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("Short Description") },
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 3
+            )
             OutlinedTextField(
                 value = capacity,
                 onValueChange = { capacity = it.filter { c -> c.isDigit() } },
@@ -92,27 +121,38 @@ fun AdminAddEditResourceScreen(
             )
             OutlinedTextField(value = imageUrl, onValueChange = { imageUrl = it }, label = { Text("Image URL") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = features, onValueChange = { features = it }, label = { Text("Features (comma-separated)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = rules, onValueChange = { rules = it }, label = { Text("Rules (comma-separated)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tags for searching (comma-separated)") }, modifier = Modifier.fillMaxWidth())
 
             Spacer(modifier = Modifier.height(16.dp))
 
             Button(
                 onClick = {
                     val capacityInt = capacity.toIntOrNull() ?: 0
-                    val featuresList = features.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    // Helper to split and clean comma-separated strings
+                    fun String.toList() = this.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
                     val resourceToSave = selectedResource?.copy(
                         name = name,
                         type = type,
                         capacity = capacityInt,
                         imageUrl = imageUrl,
-                        features = featuresList
+                        description = description,
+                        location = location,
+                        features = features.toList(),
+                        rules = rules.toList(),
+                        tags = tags.toList()
                     ) ?: Resource(
-                        id = resourceId ?: "",
+                        // Let Firestore generate ID for new resources
                         name = name,
                         type = type,
                         capacity = capacityInt,
                         imageUrl = imageUrl,
-                        features = featuresList
+                        description = description,
+                        location = location,
+                        features = features.toList(),
+                        rules = rules.toList(),
+                        tags = tags.toList()
                     )
 
                     viewModel.addOrUpdateResource(resourceToSave) { success ->

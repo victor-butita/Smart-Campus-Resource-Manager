@@ -26,9 +26,14 @@ class AuthViewModel : ViewModel() {
             }
     }
 
-    fun signUpUser(email: String, password: String, onComplete: (Boolean) -> Unit) {
+    fun signUpUser(email: String, password: String, onComplete: (Boolean, String?) -> Unit) {
         if (email.isBlank() || password.isBlank()) {
-            onComplete(false)
+            onComplete(false, "Email and password cannot be blank.")
+            return
+        }
+
+        if (password.length < 6) { // Firebase Auth default min password length
+            onComplete(false, "Password must be at least 6 characters long.")
             return
         }
 
@@ -36,10 +41,11 @@ class AuthViewModel : ViewModel() {
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     Log.d("AuthViewModel", "createUserWithEmail:success")
-                    onComplete(true)
+                    onComplete(true, null)
                 } else {
+                    val errorMessage = task.exception?.message ?: "Sign up failed. Please try again."
                     Log.w("AuthViewModel", "createUserWithEmail:failure", task.exception)
-                    onComplete(false)
+                    onComplete(false, errorMessage)
                 }
             }
     }

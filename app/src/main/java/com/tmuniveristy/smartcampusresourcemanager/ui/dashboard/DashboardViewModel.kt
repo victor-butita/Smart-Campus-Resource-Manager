@@ -13,23 +13,29 @@ import com.tmuniveristy.smartcampusresourcemanager.data.Resource
 import com.tmuniveristy.smartcampusresourcemanager.data.ResourceWithOccupancy
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import java.util.*
 
-enum class SortOption { AVAILABILITY, CAPACITY, NAME }
+// UPDATED: Added more sorting options
+enum class SortOption {
+    AVAILABILITY,
+    CAPACITY,
+    NAME_ASC,
+    NAME_DESC
+}
 
 class DashboardViewModel : ViewModel() {
 
     private val db = Firebase.firestore
     private val auth = Firebase.auth
+    private val userId = auth.currentUser?.uid
 
-    // --- NEW: State to track if the current user is an admin ---
+    // --- State to track if the current user is an admin ---
     private val _isUserAdmin = MutableStateFlow(false)
     val isUserAdmin = _isUserAdmin.asStateFlow()
 
-    // (All other state flows remain the same)
-    private val allResourcesFlow: Flow<List<Resource>> = db.collection("resources").snapshots().map { it.toObjects(Resource::class.java) }
-    private val activeBookingsFlow: Flow<List<Booking>> = db.collection("bookings").whereEqualTo("status", "active").snapshots().map { it.toObjects(Booking::class.java) }
+    // --- State for the UI ---
+    private val _allResources = MutableStateFlow<List<Resource>>(emptyList())
+    private val _allBookings = MutableStateFlow<List<Booking>>(emptyList()) // Renamed from _activeBookings to fetch all statuses
     private val _selectedTabIndex = MutableStateFlow(0)
     val selectedTabIndex = _selectedTabIndex.asStateFlow()
     private val _isFilterSheetVisible = MutableStateFlow(false)
@@ -41,70 +47,168 @@ class DashboardViewModel : ViewModel() {
     private val _sortOption = MutableStateFlow(SortOption.AVAILABILITY)
     val sortOption = _sortOption.asStateFlow()
 
-    private val resourcesWithOccupancyFlow: Flow<List<ResourceWithOccupancy>> = combine(allResourcesFlow, activeBookingsFlow) { resources, bookings ->
-        val bookingsByResourceId = bookings.groupBy { it.resourceId }
-        resources.map { resource -> ResourceWithOccupancy(resource = resource, currentBookingCount = bookingsByResourceId[resource.id]?.size ?: 0) }
-    }
+    // NEW: Count of pending/unapproved bookings for the current user
+    private val _userPendingApprovalBookingsCount = MutableStateFlow(0)
+    val userPendingApprovalBookingsCount = _userPendingApprovalBookingsCount.asStateFlow()
 
-    val visibleResources: StateFlow<List<ResourceWithOccupancy>> = combine(resourcesWithOccupancyFlow, _selectedTabIndex, _searchQuery, _selectedResourceTypes, _sortOption) { resources, tabIndex, query, types, sort ->
+    // --- Combined and Processed State for the UI ---
+
+    // --- Combined and Processed State for the UI ---
+
+    // Combines resources and bookings to calculate real-time occupancy
+    private val resourcesWithOccupancy: Flow<List<ResourceWithOccupancy>> =
+        combine(_allResources, _allBookings) { resources, bookings ->
+            // Only consider approved/active bookings for occupancy calculation
+            val bookingsByResourceId = bookings.filter { it.status == "active" && it.approvalStatus == "approved" }
+                .groupBy { it.resourceId }
+            resources.map { resource ->
+                ResourceWithOccupancy(
+                    resource = resource,
+                    currentBookingCount = bookingsByResourceId[resource.id]?.size ?: 0
+                )
+            }
+        }
+
+    // The final list of resources to be displayed, after filtering and sorting
+    val visibleResources: StateFlow<List<ResourceWithOccupancy>> = combine(
+        resourcesWithOccupancy,
+        _selectedTabIndex,
+        _searchQuery,
+        _selectedResourceTypes,
+        _sortOption
+    ) { resources, tabIndex, query, types, sort ->
+        // 1. Filter by tab (Available/Booked)
         val filteredByTab = when (tabIndex) {
             0 -> resources.filter { it.hasAvailability }
             1 -> resources.filter { !it.hasAvailability }
             else -> emptyList()
         }
+        // 2. Filter by search query and selected resource types
         val filteredBySearchAndType = filteredByTab.filter { rwo ->
-            val matchesSearch = query.isBlank() || rwo.resource.name.contains(query, ignoreCase = true)
+            val matchesSearch = query.isBlank() ||
+                    rwo.resource.name.contains(query, ignoreCase = true) ||
+                    rwo.resource.tags.any { it.contains(query, ignoreCase = true) }
             val matchesType = types.isEmpty() || types.contains(rwo.resource.type)
             matchesSearch && matchesType
         }
+        // 3. Apply sorting
         when (sort) {
             SortOption.AVAILABILITY -> filteredBySearchAndType.sortedByDescending { it.spotsLeft }
             SortOption.CAPACITY -> filteredBySearchAndType.sortedByDescending { it.resource.capacity }
-            SortOption.NAME -> filteredBySearchAndType.sortedBy { it.resource.name }
+            SortOption.NAME_ASC -> filteredBySearchAndType.sortedBy { it.resource.name }
+            SortOption.NAME_DESC -> filteredBySearchAndType.sortedByDescending { it.resource.name }
         }
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
-    val availableResourceTypes = allResourcesFlow.map { it.map { res -> res.type }.distinct().sorted() }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
-    val nextBooking: StateFlow<Booking?> = activeBookingsFlow.map { it.filter { b -> b.userId == auth.currentUser?.uid }.minByOrNull { b -> b.bookingTime ?: Date() } }.stateIn(viewModelScope, SharingStarted.Lazily, null)
-    val popularResources: StateFlow<List<ResourceWithOccupancy>> = resourcesWithOccupancyFlow.map { it.sortedByDescending { rwo -> rwo.resource.waitlist.size }.take(5) }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    // Extracts unique resource types for the filter panel
+    val availableResourceTypes = _allResources.map {
+        it.map { res -> res.type }.distinct().sorted()
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    // Finds the user's next upcoming booking
+    val nextBooking: StateFlow<Booking?> = _allBookings.map { bookings ->
+        bookings.filter {
+            it.userId == userId &&
+            it.status == "active" &&
+            it.approvalStatus == "approved" &&
+            (it.requestedStartTime ?: Date(Long.MAX_VALUE)).after(Date()) // Only future bookings
+        }
+            .minByOrNull { it.requestedStartTime ?: Date(Long.MAX_VALUE) }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, null)
+
+    // Determines the most popular resources based on waitlist size
+    val popularResources: StateFlow<List<ResourceWithOccupancy>> = resourcesWithOccupancy.map {
+        it.filter { rwo -> rwo.resource.waitlist.isNotEmpty() }
+            .sortedByDescending { rwo -> rwo.resource.waitlist.size }
+            .take(5)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
-        checkAdminStatus() // Check admin status when ViewModel is created
+        checkAdminStatus()
+        fetchAllResources()
+        fetchAllBookings() // Call the renamed function
     }
 
-    // --- NEW: Function to check admin status ---
+    private fun fetchAllResources() {
+        db.collection("resources").orderBy("name")
+            .addSnapshotListener { snapshots, e ->
+                if (e != null) {
+                    Log.w("DashboardViewModel", "Listen for resources failed.", e)
+                    return@addSnapshotListener
+                }
+                _allResources.value = snapshots?.toObjects(Resource::class.java) ?: emptyList()
+            }
+    }
+
+    // Renamed and modified to fetch all bookings regardless of 'status' field,
+    // and then process for _allBookings and _userPendingApprovalBookingsCount
+    private fun fetchAllBookings() {
+        db.collection("bookings")
+            .addSnapshotListener { snapshots, e ->
+                if (e != null) {
+                    Log.w("DashboardViewModel", "Listen for bookings failed.", e)
+                    return@addSnapshotListener
+                }
+                val allBookings = snapshots?.toObjects(Booking::class.java) ?: emptyList()
+                _allBookings.value = allBookings
+
+                // Calculate pending/unapproved count for the current user
+                if (userId != null) {
+                    _userPendingApprovalBookingsCount.value = allBookings.count {
+                        it.userId == userId && (it.status == "pending" || it.approvalStatus == "pending" || it.approvalStatus == "rejected")
+                    }
+                }
+            }
+    }
+
     private fun checkAdminStatus() {
-        val userId = auth.currentUser?.uid
         if (userId == null) {
             _isUserAdmin.value = false
             return
         }
-
         db.collection("config").document("user_roles").get()
             .addOnSuccessListener { document ->
                 if (document != null && document.exists()) {
                     val admins = document.get("admins") as? List<String>
                     _isUserAdmin.value = admins?.contains(userId) == true
-                    Log.d("DashboardViewModel", "Admin check complete. Is admin: ${_isUserAdmin.value}")
-                } else {
-                    _isUserAdmin.value = false
                 }
             }
-            .addOnFailureListener {
-                _isUserAdmin.value = false
-                Log.e("DashboardViewModel", "Failed to fetch admin roles", it)
-            }
+            .addOnFailureListener { _isUserAdmin.value = false }
     }
 
-    // All other functions remain the same
-    fun selectTab(index: Int) { _selectedTabIndex.value = index }
-    fun showFilterSheet() { _isFilterSheetVisible.value = true }
-    fun hideFilterSheet() { _isFilterSheetVisible.value = false }
-    fun onSearchQueryChange(query: String) { _searchQuery.value = query }
-    fun onResourceTypeSelectionChange(type: String, isSelected: Boolean) {
-        val currentSelection = _selectedResourceTypes.value.toMutableSet()
-        if (isSelected) currentSelection.add(type) else currentSelection.remove(type)
-        _selectedResourceTypes.value = currentSelection
+    // Add these methods to your DashboardViewModel class:
+
+    // Method to change the selected tab
+    fun selectTab(index: Int) {
+        _selectedTabIndex.value = index
     }
-    fun onSortOptionChange(sortOption: SortOption) { _sortOption.value = sortOption }
+
+    // Method to show the filter bottom sheet
+    fun showFilterSheet() {
+        _isFilterSheetVisible.value = true
+    }
+
+    // Method to hide the filter bottom sheet
+    fun hideFilterSheet() {
+        _isFilterSheetVisible.value = false
+    }
+
+    // Method to update the search query
+    fun onSearchQueryChange(query: String) {
+        _searchQuery.value = query
+    }
+
+    // Method to handle resource type selection changes
+    fun onResourceTypeSelectionChange(type: String, isSelected: Boolean) {
+        _selectedResourceTypes.value = if (isSelected) {
+            _selectedResourceTypes.value + type
+        } else {
+            _selectedResourceTypes.value - type
+        }
+    }
+
+    // Method to change the sort option
+    fun onSortOptionChange(option: SortOption) {
+        _sortOption.value = option
+    }
 }

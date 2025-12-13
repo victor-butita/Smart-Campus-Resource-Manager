@@ -82,14 +82,13 @@ fun AppContent() {
                 CircularProgressIndicator()
             }
         }
-        UserRole.LOGGED_OUT -> AuthApp()
-        UserRole.USER -> UserApp()
-        UserRole.ADMIN -> AdminApp()
+        UserRole.LOGGED_OUT -> AuthNavHost()
+        UserRole.USER, UserRole.ADMIN -> MainApp(userRole)
     }
 }
 
 @Composable
-fun AuthApp() {
+fun AuthNavHost() {
     val navController = rememberNavController()
     NavHost(navController = navController, startDestination = Screen.LoginScreen.route) {
         composable(Screen.LoginScreen.route) { LoginScreen(navController) }
@@ -98,76 +97,70 @@ fun AuthApp() {
 }
 
 @Composable
-fun UserApp() {
+fun MainApp(userRole: UserRole) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val isUserAdmin = userRole == UserRole.ADMIN
+
+    // Determine the start destination based on the user's role
+    val startDestination = if (isUserAdmin) Screen.AdminDashboardScreen.route else Screen.DashboardScreen.route
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             DrawerContent(
-                navController = navController, currentRoute = currentRoute,
+                navController = navController,
+                currentRoute = currentRoute,
                 closeDrawer = { scope.launch { drawerState.close() } },
-                isUserAdmin = false, onLogout = { Firebase.auth.signOut() }
+                isUserAdmin = isUserAdmin,
+                onLogout = { Firebase.auth.signOut() }
             )
         }
     ) {
-        NavHost(navController = navController, startDestination = Screen.DashboardScreen.route) {
-            composable(Screen.DashboardScreen.route) { DashboardScreen(navController, drawerState, viewModel()) }
-            composable(Screen.MyBookingsScreen.route) { MyBookingsScreen(navController) }
-            composable(
-                route = Screen.ResourceDetailScreen.route,
-                arguments = listOf(navArgument("resourceId") { type = NavType.StringType })
-            ) { ResourceDetailScreen(navController) }
-        }
-    }
-}
-
-@Composable
-fun AdminApp() {
-    val navController = rememberNavController()
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            DrawerContent(
-                navController = navController, currentRoute = currentRoute,
-                closeDrawer = { scope.launch { drawerState.close() } },
-                isUserAdmin = true, onLogout = { Firebase.auth.signOut() }
-            )
-        }
-    ) {
-        NavHost(navController = navController, startDestination = Screen.AdminDashboardScreen.route) {
-            // Admin-specific screens
-            composable(Screen.AdminDashboardScreen.route) { AdminDashboardScreen(navController) }
-            composable(Screen.AdminManageResourcesScreen.route) { AdminManageResourcesScreen(navController) }
-            composable(Screen.AdminAllBookingsScreen.route) { AdminAllBookingsScreen(navController) }
-            composable(Screen.AdminManageUsersScreen.route) { AdminManageUsersScreen(navController) }
-
-            // --- THIS IS THE MISSING PIECE THAT FIXES THE CRASH ---
-            composable(
-                route = Screen.AdminAddEditResourceScreen.route,
-                arguments = listOf(navArgument("resourceId") { nullable = true; defaultValue = "new" })
-            ) { backStackEntry ->
-                val resourceId = backStackEntry.arguments?.getString("resourceId")
-                AdminAddEditResourceScreen(navController = navController, resourceId = resourceId)
+        NavHost(navController = navController, startDestination = startDestination) {
+            // Common screens accessible to both users and admins
+            composable(Screen.DashboardScreen.route) {
+                DashboardScreen(navController = navController, drawerState = drawerState)
             }
-            // --- END OF FIX ---
-
-            // Admins can also access user screens
-            composable(Screen.DashboardScreen.route) { DashboardScreen(navController, drawerState, viewModel()) }
-            composable(Screen.MyBookingsScreen.route) { MyBookingsScreen(navController) }
+            composable(Screen.MyBookingsScreen.route) {
+                MyBookingsScreen(navController = navController)
+            }
             composable(
                 route = Screen.ResourceDetailScreen.route,
                 arguments = listOf(navArgument("resourceId") { type = NavType.StringType })
-            ) { ResourceDetailScreen(navController) }
+            ) {
+                // We can pass the viewModel() directly here, as it will be scoped to this destination
+                ResourceDetailScreen(navController = navController)
+            }
+
+            // Admin-only screens
+            if (isUserAdmin) {
+                composable(Screen.AdminDashboardScreen.route) { AdminDashboardScreen(navController) }
+                composable(Screen.AdminManageResourcesScreen.route) { AdminManageResourcesScreen(navController) }
+                composable(Screen.AdminAllBookingsScreen.route) { AdminAllBookingsScreen(navController) }
+                composable(
+                    route = Screen.AdminBookingDetailScreen.route,
+                    arguments = listOf(navArgument("bookingId") { type = NavType.StringType })
+                ) { backStackEntry ->
+                    val bookingId = backStackEntry.arguments?.getString("bookingId")
+                    AdminBookingDetailScreen(navController = navController, bookingId = bookingId)
+                }
+                composable(Screen.AdminManageUsersScreen.route) { AdminManageUsersScreen(navController) }
+                composable(
+                    route = Screen.AdminAddEditResourceScreen.route,
+                    arguments = listOf(navArgument("resourceId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null // Use null for "new" case
+                    })
+                ) { backStackEntry ->
+                    val resourceId = backStackEntry.arguments?.getString("resourceId")
+                    AdminAddEditResourceScreen(navController = navController, resourceId = resourceId)
+                }
+            }
         }
     }
 }
